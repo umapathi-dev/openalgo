@@ -129,89 +129,76 @@ def place_order_api(data, auth):
 
 
 def place_smartorder_api(data, auth):
-    AUTH_TOKEN = auth
 
-    # If no API call is made in this function then res will return None
+    AUTH_TOKEN = auth
     res = None
 
-    # Extract necessary info from data
     symbol = data.get("symbol")
     exchange = data.get("exchange")
     product = data.get("product")
-    position_size = int(data.get("position_size", "0"))
 
-    # Get current open position for the symbol
+    requested_action = (data.get("action") or "").upper()
+    requested_qty = int(data.get("quantity", 0))
+    target_position = int(data.get("position_size", 0))
+
+    # Get live position
     current_position = int(
         get_open_position(symbol, exchange, map_product_type(product), AUTH_TOKEN)
     )
 
-    logger.info(f"position_size : {position_size}")
-    logger.info(f"Open Position : {current_position}")
+    logger.info(f"SMART ENGINE → current={current_position} target={target_position} action={requested_action}")
 
-    # Determine action based on position_size and current_position
-    action = None
-    quantity = 0
+    #########################################################
+    # ⭐ PRIORITY 1 → DIRECT ACTION MODE (TradingView style)
+    #########################################################
 
-    # If both position_size and current_position are 0, do nothing
-    if position_size == 0 and current_position == 0 and int(data["quantity"]) != 0:
-        action = data["action"]
-        quantity = data["quantity"]
-        # logger.info(f"action : {action}")
-        # logger.info(f"Quantity : {quantity}")
-        res, response, orderid = place_order_api(data, AUTH_TOKEN)
-        # logger.info(f"{res}")
-        # logger.info(f"{response}")
+    if requested_action in ["BUY", "SELL"] and requested_qty > 0:
 
-        return res, response, orderid
+        logger.info("MODE = DIRECT ORDER")
 
-    elif position_size == current_position:
-        if int(data["quantity"]) == 0:
-            response = {
-                "status": "success",
-                "message": "No OpenPosition Found. Not placing Exit order.",
-            }
-        else:
-            response = {
-                "status": "success",
-                "message": "No action needed. Position size matches current position",
-            }
-        orderid = None
-        return res, response, orderid  # res remains None as no API call was made
-
-    if position_size == 0 and current_position > 0:
-        action = "SELL"
-        quantity = abs(current_position)
-    elif position_size == 0 and current_position < 0:
-        action = "BUY"
-        quantity = abs(current_position)
-    elif current_position == 0:
-        action = "BUY" if position_size > 0 else "SELL"
-        quantity = abs(position_size)
-    else:
-        if position_size > current_position:
-            action = "BUY"
-            quantity = position_size - current_position
-            # logger.info(f"smart buy quantity : {quantity}")
-        elif position_size < current_position:
-            action = "SELL"
-            quantity = current_position - position_size
-            # logger.info(f"smart sell quantity : {quantity}")
-
-    if action:
-        # Prepare data for placing the order
         order_data = data.copy()
-        order_data["action"] = action
-        order_data["quantity"] = str(quantity)
+        order_data["action"] = requested_action
+        order_data["quantity"] = str(requested_qty)
 
-        # logger.info(f"{order_data}")
-        # Place the order
-        res, response, orderid = place_order_api(order_data, auth)
-        # logger.info(f"{res}")
-        logger.info(f"{response}")
-        logger.info(f"{orderid}")
+        return place_order_api(order_data, AUTH_TOKEN)
 
-        return res, response, orderid
+    #########################################################
+    # ⭐ PRIORITY 2 → TARGET POSITION MODE
+    #########################################################
 
+    logger.info("MODE = TARGET POSITION")
+
+    delta = target_position - current_position
+
+    if delta == 0:
+        logger.info("No order needed")
+        return None, {"status": "success", "message": "Already at target position"}, None
+
+    if delta > 0:
+        action = "BUY"
+        quantity = abs(delta)
+    else:
+        action = "SELL"
+        quantity = abs(delta)
+
+    #########################################################
+    # ⭐ SAFETY: Prevent zero order
+    #########################################################
+
+    if quantity == 0:
+        return None, {"status": "success", "message": "Zero quantity ignored"}, None
+
+    #########################################################
+    # ⭐ PLACE FINAL ORDER
+    #########################################################
+
+    order_data = data.copy()
+    order_data["action"] = action
+    order_data["quantity"] = str(quantity)
+
+    logger.info(f"FINAL ORDER → {action} {quantity}")
+
+    return place_order_api(order_data, AUTH_TOKEN)
 
 def close_all_positions(current_api_key, auth):
     # Fetch the current open positions
